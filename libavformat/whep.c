@@ -424,8 +424,20 @@ redo:
         }
     }
 
-    if (current_head == current_tail)  // empty
-        return AVERROR(EAGAIN);
+    /* Ring empty: block instead of returning EAGAIN. ffmpeg-next's
+     * packets() iterator terminates on ANY av_read_frame error, so an
+     * EAGAIN here silently kills the decode loop the moment the screen
+     * goes quiet. Wait for data or session close. */
+    while (current_head == current_tail) {
+        if (rtcIsClosed(whep->audio_track) || rtcIsClosed(whep->video_track)) {
+            av_log(s, AV_LOG_INFO, "whep: connection closed, ending stream\n");
+            return AVERROR_EOF;
+        }
+        av_usleep(2000);
+        current_head = atomic_load_explicit(&whep->head, memory_order_relaxed);
+        current_tail = atomic_load_explicit(&whep->tail, memory_order_acquire);
+    }
+
     msg = whep->buffer[current_head];
     atomic_store_explicit(&whep->head, (current_head + 1) % whep->capacity,
                          memory_order_release);
