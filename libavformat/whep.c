@@ -337,7 +337,7 @@ static int whep_read_header(AVFormatContext *s)
     ff_whip_whep_init_rtc_logger();
     s->ctx_flags |= AVFMTCTX_NOHEADER;
 
-    whep->capacity = 1024;
+    whep->capacity = 8192;
     whep->buffer = av_calloc(whep->capacity, sizeof(*whep->buffer));
     if (!whep->buffer) {
         av_log(s, AV_LOG_ERROR, "Failed to allocate message buffer\n");
