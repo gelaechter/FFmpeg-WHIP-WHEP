@@ -112,6 +112,7 @@ typedef struct WHEPContext {
     AVPacket *video_pkt;
     int wait_key;
     int64_t last_backlog_log;
+    atomic_int drops;
 } WHEPContext;
 
 static int whep_get_sdp_a_line(int track, char *buffer, int size, int payload_type)
@@ -319,6 +320,7 @@ static void message_callback(int id, const char *message, int size, void *ptr)
         av_log(whep, AV_LOG_ERROR, "Message buffer is full\n");
         av_free(msg->data);
         av_free(msg);
+        atomic_fetch_add_explicit(&whep->drops, 1, memory_order_relaxed);
         return;
     }
 
@@ -413,11 +415,12 @@ redo:
 
     {
         int backlog = (current_tail - current_head + whep->capacity) % whep->capacity;
+        int dropped = atomic_load_explicit(&whep->drops, memory_order_relaxed);
         int64_t now = av_gettime_relative();
         if (now - whep->last_backlog_log > 1000000) {
             whep->last_backlog_log = now;
-            av_log(s, AV_LOG_INFO, "whep backlog: %d packets (~%d ms of stream)\n",
-                   backlog, backlog * 1000 / 60);   /* rough, assumes ~60 pkt/s */
+            av_log(s, AV_LOG_INFO, "whep backlog: %d packets, drops so far: %d\n",
+               backlog, dropped);
         }
     }
 
