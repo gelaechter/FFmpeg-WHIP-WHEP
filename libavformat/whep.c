@@ -111,6 +111,7 @@ typedef struct WHEPContext {
     AVPacket *audio_pkt;
     AVPacket *video_pkt;
     int wait_key;
+    int64_t last_backlog_log;
 } WHEPContext;
 
 static int whep_get_sdp_a_line(int track, char *buffer, int size, int payload_type)
@@ -409,6 +410,16 @@ redo:
 
     current_head = atomic_load_explicit(&whep->head, memory_order_relaxed);
     current_tail = atomic_load_explicit(&whep->tail, memory_order_acquire);
+
+    {
+        int backlog = (current_tail - current_head + whep->capacity) % whep->capacity;
+        int64_t now = av_gettime_relative();
+        if (now - whep->last_backlog_log > 1000000) {
+            whep->last_backlog_log = now;
+            av_log(s, AV_LOG_INFO, "whep backlog: %d packets (~%d ms of stream)\n",
+                   backlog, backlog * 1000 / 60);   /* rough, assumes ~60 pkt/s */
+        }
+    }
 
     if (current_head == current_tail)  // empty
         return AVERROR(EAGAIN);
