@@ -110,6 +110,7 @@ typedef struct WHEPContext {
 
     AVPacket *audio_pkt;
     AVPacket *video_pkt;
+    int wait_key;
 } WHEPContext;
 
 static int whep_get_sdp_a_line(int track, char *buffer, int size, int payload_type)
@@ -171,6 +172,12 @@ static int whep_get_remote_sdp_a_line(WHEPContext *whep, int payload_type, char 
     int len = end_line - pos;
     if (len > 0 && pos[len-1] == '\r')
         len--;
+    /* RTP handlers expect fmtp lines WITHOUT the "a=" prefix —
+     * upstream rtsp.c strips it before calling parse_sdp_a_line. */
+    if (len >= 2 && pos[0] == 'a' && pos[1] == '=') {
+        pos += 2;
+        len -= 2;
+    }
     if (len >= size)
         len = size - 1;
 
@@ -322,6 +329,7 @@ static int whep_read_header(AVFormatContext *s)
 {
     WHEPContext *whep = s->priv_data;
     rtcConfiguration config = {0};
+    whep->wait_key = 1;
 
     ff_whip_whep_init_rtc_logger();
     s->ctx_flags |= AVFMTCTX_NOHEADER;
@@ -428,7 +436,7 @@ redo:
                     av_log(s, AV_LOG_ERROR, "Failed to send RTCP RR\n");
                 av_free(dyn_buf);
             }
-            break;
+            goto redo;   /* RTCP handled here — never feed it to ff_rtp_parse_packet */
         default:
             goto redo;
         }
@@ -462,6 +470,28 @@ redo:
     if (!rtp_ctx) {
         av_log(s, AV_LOG_WARNING, "Failed to get RTP context for message %d\n", msg->data[1]);
         goto redo;
+    }
+
+    if (msg->track == whep->video_track && whep->wait_key) {
+        int nal_type = msg->data[0] & 0x1f;
+        int key = (nal_type == 5 || nal_type == 7 || nal_type == 8);
+        if (!key && nal_type == 24) {            /* STAP-A: inspect contained NALs */
+            int off = 1;
+            while (off + 2 <= msg->size) {
+                int n = (msg->data[off] << 8) | msg->data[off + 1];
+                off += 2;
+                if (off + n > msg->size) break;
+                int t = msg->data[off] & 0x1f;
+                if (t == 5 || t == 7 || t == 8) { key = 1; break; }
+                off += n;
+            }
+        }
+        if (!key && nal_type == 28 && (msg->data[1] & 0x80) &&
+            ((msg->data[1] & 0x1f) == 5 || (msg->data[1] & 0x1f) == 7))
+            key = 1;                             /* FU-A start of IDR/SPS */
+        if (!key)
+            goto redo;                           /* drop pre-keyframe packets */
+        whep->wait_key = 0;
     }
 
     // Parse RTP packet
@@ -561,7 +591,7 @@ static int whep_read_close(AVFormatContext *s)
     }
 
     if (whep->remote_sdp)
-        av_freep(&whep->head);
+        av_freep(&whep->remote_sdp);
 
     if (whep->buffer) {
         int head = atomic_load(&whep->head);

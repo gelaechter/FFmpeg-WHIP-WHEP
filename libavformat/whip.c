@@ -79,7 +79,8 @@ static char* get_h264_sprop_parameter_sets(AVCodecParameters *par) {
         return NULL;
     }
 
-    int num_pps = par->extradata[pos];
+    // (the byte is 0xE0 | count; it currently "works" only because the bounds check bails out).
+    int num_pps = par->extradata[pos] & 0x1F;
     pos += 1;
 
     for (int i = 0; i < num_pps; i++) {
@@ -387,7 +388,8 @@ static const AVClass whip_class = {
     .version    = LIBAVUTIL_VERSION_INT,
 };
 
-const FFOutputFormat ff_whip_muxer = {
+const FFOutputFormat
+ff_whip_muxer = {
     .p.name         = "whip",
     .p.long_name    = NULL_IF_CONFIG_SMALL("WHIP (WebRTC-HTTP Ingestion Protocol)"),
     .p.audio_codec  = AV_CODEC_ID_OPUS,
