@@ -473,24 +473,40 @@ redo:
     }
 
     if (msg->track == whep->video_track && whep->wait_key) {
-        int nal_type = msg->data[0] & 0x1f;
-        int key = (nal_type == 5 || nal_type == 7 || nal_type == 8);
-        if (!key && nal_type == 24) {            /* STAP-A: inspect contained NALs */
-            int off = 1;
-            while (off + 2 <= msg->size) {
-                int n = (msg->data[off] << 8) | msg->data[off + 1];
+        int hlen = 12 + 4 * (msg->data[0] & 0x0f);       /* RTP header: 12 + CSRCs */
+        int nal_type, plen, key, off;
+        const uint8_t *pl;
+
+        if ((msg->data[0] & 0x10) && msg->size >= hlen + 4)   /* X bit: extension */
+            hlen += 4 + ((msg->data[hlen + 2] << 8) | msg->data[hlen + 3]) * 4;
+        if (msg->size < hlen + 1)
+            goto redo;                                    /* malformed header */
+        pl   = msg->data + hlen;
+        plen = msg->size - hlen;
+
+        nal_type = pl[0] & 0x1f;
+        key = (nal_type == 5 || nal_type == 7 || nal_type == 8);
+
+        if (!key && nal_type == 24) {                     /* STAP-A: inspect NALs inside */
+            off = 1;
+            while (off + 2 <= plen) {
+                int n = (pl[off] << 8) | pl[off + 1];
                 off += 2;
-                if (off + n > msg->size) break;
-                int t = msg->data[off] & 0x1f;
+                if (off + n > plen) break;
+                int t = pl[off] & 0x1f;
                 if (t == 5 || t == 7 || t == 8) { key = 1; break; }
                 off += n;
             }
         }
-        if (!key && nal_type == 28 && (msg->data[1] & 0x80) &&
-            ((msg->data[1] & 0x1f) == 5 || (msg->data[1] & 0x1f) == 7))
-            key = 1;                             /* FU-A start of IDR/SPS */
+        if (!key && nal_type == 28 && plen >= 2 && (pl[1] & 0x80) &&
+            ((pl[1] & 0x1f) == 5 || (pl[1] & 0x1f) == 7))
+            key = 1;                                      /* FU-A start of IDR/SPS */
+
         if (!key)
-            goto redo;                           /* drop pre-keyframe packets */
+            av_log(s, AV_LOG_DEBUG, "whep gate drop: size=%d hlen=%d nal=%d\n",
+                   msg->size, hlen, nal_type);
+        if (!key)
+            goto redo;
         whep->wait_key = 0;
     }
 
@@ -590,8 +606,7 @@ static int whep_read_close(AVFormatContext *s)
         whep->rtp_ctxs_count = 0;
     }
 
-    if (whep->remote_sdp)
-        av_freep(&whep->remote_sdp);
+    av_freep(&whep->remote_sdp);
 
     if (whep->buffer) {
         int head = atomic_load(&whep->head);
